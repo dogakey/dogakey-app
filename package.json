@@ -3,8 +3,10 @@
   "version": "0.1.0-beta",
   "description": "Stable Apple Music desktop player (web player + guard) on castLabs Electron (Widevine)",
   "main": "src/main.js",
+  "homepage": "https://github.com/dogakey/dogakey-app",
   "scripts": {
     "start": "electron .",
+    "dist:linux": "electron-builder --linux --x64",
     "test": "node test/url-test.js && node test/errretry-unit.test.js && node test/keydelay-unit.test.js && node test/keydelay-order.test.js && node test/appendlog-unit.test.js && node test/skip-recovery-test.js && node test/queue-jump-test.js && node test/srvwait-unit.test.js && node test/authfast-srvwait-unit.test.js"
   },
   "license": "MIT",
@@ -12,7 +14,50 @@
     "node": ">=22.12.0"
   },
   "private": true,
+  "build": {
+    "appId": "io.github.dogakey.app",
+    "productName": "dogakey",
+    "electronDist": "node_modules/electron/dist",
+    "electronVersion": "45.2.1+wvcus",
+    "files": [
+      "src/**/*.js",
+      "assets/icon.png",
+      "package.json",
+      "!**/*.bak*"
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "executableName": "dogakey",
+      "category": "AudioVideo",
+      "icon": "assets/icon.png",
+      "maintainer": "dogakey <337352391+dogakey@users.noreply.github.com>",
+      "synopsis": "A desktop Apple Music player for long, unattended listening.",
+      "description": "A desktop Apple Music player for long, unattended listening. Opens music.apple.com in castLabs Electron with a guard that recovers stalled playback while preserving your queue.",
+      "syncDesktopName": true
+    },
+    "deb": {
+      "packageName": "dogakey",
+      "artifactName": "${productName}_${version}_${arch}.${ext}",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libasound2t64 | libasound2"
+      ]
+    }
+  },
   "devDependencies": {
-    "electron": "github:castlabs/electron-releases#v45.2.1+wvcus"
-  }
+    "electron": "github:castlabs/electron-releases#v45.2.1+wvcus",
+    "electron-builder": "26.18.0"
+  },
+  "desktopName": "dogakey.desktop"
 }

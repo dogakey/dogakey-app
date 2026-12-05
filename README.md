@@ -55,7 +55,18 @@ Other details:
 - An Apple Music subscription
 - Tested on Debian 13 (Linux, X11). Windows has a launcher (`scripts\run.cmd`) but is untested. macOS is untested. castLabs documents an extra VMP signing step for Widevine on Windows and macOS.
 
-## Install and run
+## Install (Linux)
+
+Download from the [Releases](https://github.com/dogakey/dogakey-app/releases) page:
+
+- **Debian / Ubuntu**: `dogakey_0.1.0-beta_amd64.deb`, then `sudo apt install ./dogakey_0.1.0-beta_amd64.deb`. dogakey then appears in your application menu with its icon.
+- **Other distributions**: `dogakey-0.1.0-beta.AppImage`, then `chmod +x dogakey-0.1.0-beta.AppImage` and run it. To get a menu entry, use a tool such as AppImageLauncher.
+
+Check the SHA-256 sums listed on the release page. On first start the Widevine CDM is downloaded from Google, which takes a few seconds; it is not included in these files. Sign in to Apple Music in the window, then start a playlist.
+
+Both packages are x86_64 only. Windows and macOS packages are not provided yet (they need a separate Widevine VMP signing step).
+
+## Run from source
 
 ```sh
 git clone https://github.com/dogakey/dogakey-app.git
@@ -65,6 +76,8 @@ scripts/run.sh       # Linux
 ```
 
 On Windows, run `scripts\run.cmd`.
+
+To build the Linux packages yourself: `npm run dist:linux` (output in `dist/`).
 
 On first start the Widevine CDM is downloaded, which takes a few seconds. Sign in to Apple Music in the window, then start a playlist.
 

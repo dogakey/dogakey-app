@@ -55,7 +55,18 @@ dogakey는 이런 경우를 아무도 컴퓨터를 만지지 않은 채로 처�
 - 애플 뮤직 구독
 - Debian 13(리눅스, X11)에서 시험했습니다. Windows는 실행 파일(`scripts\run.cmd`)만 있고 시험하지 않았습니다. macOS도 시험하지 않았습니다. castLabs는 Windows·macOS에서 Widevine 재생에 VMP 서명 단계가 따로 필요하다고 안내합니다.
 
-## 설치와 실행
+## 설치(리눅스)
+
+[Releases](https://github.com/dogakey/dogakey-app/releases) 페이지에서 받습니다.
+
+- **Debian·Ubuntu**: `dogakey_0.1.0-beta_amd64.deb`를 받아 `sudo apt install ./dogakey_0.1.0-beta_amd64.deb`. 설치하면 앱 메뉴에 아이콘과 함께 dogakey가 생깁니다.
+- **그 밖의 배포판**: `dogakey-0.1.0-beta.AppImage`를 받아 `chmod +x dogakey-0.1.0-beta.AppImage` 뒤 실행합니다. 메뉴에 넣으려면 AppImageLauncher 같은 도구를 씁니다.
+
+릴리스 페이지의 SHA-256 값과 맞는지 확인해 주세요. 처음 실행할 때 Widevine CDM을 Google에서 내려받느라 몇 초 걸립니다(설치 파일에는 들어 있지 않습니다). 창에서 애플 뮤직에 로그인한 뒤 재생목록을 재생하면 됩니다.
+
+두 파일 모두 x86_64용입니다. Windows·macOS용은 아직 없습니다(Widevine VMP 서명 절차가 따로 필요합니다).
+
+## 소스에서 실행
 
 ```sh
 git clone https://github.com/dogakey/dogakey-app.git
@@ -65,6 +76,8 @@ scripts/run.sh       # 리눅스
 ```
 
 Windows에서는 `scripts\run.cmd`를 실행합니다.
+
+리눅스 설치 파일을 직접 만들려면 `npm run dist:linux`(결과는 `dist/`).
 
 처음 켤 때 Widevine 모듈을 받느라 몇 초 걸립니다. 창에서 애플 뮤직에 로그인한 뒤 재생목록을 재생하세요.
 
