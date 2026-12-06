@@ -53,7 +53,7 @@ Other details:
 
 - Node.js 22.12 or newer and npm
 - An Apple Music subscription
-- Tested on Debian 13 (Linux, X11). Windows has a launcher (`scripts\run.cmd`) but is untested. macOS is untested. castLabs documents an extra VMP signing step for Widevine on Windows and macOS.
+- **Linux only.** Real-use testing has been done on Linux only: Debian 13 (X11) for daily listening, and Ubuntu 24.04 for installing and starting the .deb. It may start on Windows (`scripts\run.cmd`) or macOS, but playback is likely to fail there without a Widevine VMP signature; use Apple's own Music app on those systems.
 
 ## Install (Linux)
 
@@ -64,7 +64,7 @@ Download from the [Releases](https://github.com/dogakey/dogakey-app/releases) pa
 
 Check the SHA-256 sums listed on the release page. On first start the Widevine CDM is downloaded from Google, which takes a few seconds; it is not included in these files. Sign in to Apple Music in the window, then start a playlist.
 
-Both packages are x86_64 only. Windows and macOS packages are not provided yet (they need a separate Widevine VMP signing step).
+Both packages are x86_64 only. There are no Windows or macOS packages, and none are planned.
 
 ## Run from source
 
