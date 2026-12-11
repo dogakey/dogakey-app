@@ -48,7 +48,7 @@ Other details:
 - **Back:** on a detail view use the ‹ button next to the Apple Music logo in the sidebar, Alt+Left (Cmd+[ on macOS) or the mouse back button; Alt+Right goes forward. It never goes back to an entry that would need a full page load, so playback is not interrupted.
 - **Locked down.** Only Apple's own pages open inside the app; other links open in your browser, and only as web addresses. Camera, microphone, location and notification requests are refused.
 - **Key delay.** When a song changes, the previous song's decryption session is closed about 20 s later instead of at once, so the last frames of the old song can still be decoded. Turn it off with `localStorage.setItem('dogakey.keydelay', JSON.stringify({enabled:false}))`.
-- **Sign in with iPhone.** Electron has no passkey dialog, so in Apple's sign-in frame passkey requests are refused straight away and the sheet falls back to the password step.
+- **Signing in with an iPhone does not work.** Electron has no passkey dialog, so the app refuses passkey requests in Apple's sign-in frame straight away and the sheet falls back to the password step. Sign in with your Apple Account email and password (and the verification code, if Apple asks for one).
 
 ## Requirements
 
