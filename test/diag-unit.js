@@ -112,7 +112,10 @@ test('diag.js SourceBuffer wrapper, exceptions, 300 cap, 10s samples (60 cap), 1
   assert.strictEqual(ctx.window.__dogakeyDiag.samples.length, 60, 'samples capped at 60');
   const summaries = infoLogs.filter((l) => l.includes('[dogakey] diag-summary'));
   assert.strictEqual(summaries.length, 3, 'exactly 3 summary lines in 45 min (1 per 15 min)');
-  assert.strictEqual(infoLogs.length, 3, 'no other diag lines during normal playback');
+  // The two exceptions thrown above (append quota, remove range) each produce one diag-sb-err detail line.
+  const sbErr = infoLogs.filter((l) => l.includes('[dogakey] diag-sb-err'));
+  assert.strictEqual(sbErr.length, 2, 'one diag-sb-err line per distinct failing operation here');
+  assert.strictEqual(infoLogs.length - sbErr.length, 3, 'no other diag lines during normal playback');
 });
 
 // 2. Sanitization test (Criterion 5)

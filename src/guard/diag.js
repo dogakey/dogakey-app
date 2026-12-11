@@ -26,7 +26,11 @@
   const sbLog = [];
   const keyLog = [];
   const samples = [];
-  const counts = { append: 0, remove: 0, abort: 0, clamp: 0, err: 0, videoSkipped: 0, keyStatusChange: 0 };
+  const counts = { append: 0, remove: 0, abort: 0, clamp: 0, err: 0, errAppend: 0, errRemove: 0, errAbort: 0, videoSkipped: 0, keyStatusChange: 0 };
+  const ERR_NAME_MAX = 16;
+  const ERR_LOG_MAX = 5;
+  const errNames = Object.create(null);
+  const errLogged = { a: 0, r: 0, x: 0 };
   const sbMime = new WeakMap();
   const sessionIds = new WeakMap();
   const watchedSessions = new WeakSet();
@@ -125,6 +129,39 @@
     return { t, rs, buf };
   }
 
+  // Per-operation / per-name error tally and the first few error details. Never throws, never alters the
+  // original exception (callers rethrow it themselves).
+  function noteErr(op, e, sb, detail) {
+    try {
+      let name = 'Error';
+      try { name = e && e.name ? String(e.name) : 'Error'; } catch (_) { /* hostile getter */ }
+      name = name.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 40) || 'Error';
+      const opName = op === 'a' ? 'append' : op === 'r' ? 'remove' : 'abort';
+      if (op === 'a') counts.errAppend++;
+      else if (op === 'r') counts.errRemove++;
+      else counts.errAbort++;
+      let key = opName + ':' + name;
+      if (!Object.prototype.hasOwnProperty.call(errNames, key)) {
+        let n = 0;
+        for (const k in errNames) { if (k !== 'other') n++; }
+        if (n >= ERR_NAME_MAX) key = 'other';
+      }
+      errNames[key] = (errNames[key] || 0) + 1;
+      if (errLogged[op] < ERR_LOG_MAX) {
+        errLogged[op]++;
+        let msg = '';
+        try { msg = String(e && e.message != null ? e.message : '').replace(/\s+/g, ' ').slice(0, 120); } catch (_) { /* ignore */ }
+        let updating = 'n/a';
+        try { updating = String(sb && sb.updating); } catch (_) { /* ignore */ }
+        let det = '';
+        try { det = typeof detail === 'function' ? String(detail() || '') : String(detail || ''); } catch (_) { /* hostile args */ }
+        det = det.replace(/\s+/g, ' ');
+        const st = snapState(sb);
+        console.info(`[dogakey] diag-sb-err op=${op} name=${name} msg=${JSON.stringify(msg)} updating=${updating}${det ? ' ' + det : ''} t=${st.t} rs=${st.rs} buf=${st.buf}`);
+      }
+    } catch (_) { /* diagnostics must not affect playback */ }
+  }
+
   function pushSb(rec) {
     sbLog.push(rec);
     if (sbLog.length > MAX_SB) sbLog.shift();
@@ -153,8 +190,9 @@
         try {
           return origAppend.apply(this, arguments);
         } catch (e) {
-          if (rec) rec.err = e && e.name ? String(e.name) : 'Error';
+          try { if (rec) rec.err = e && e.name ? String(e.name) : 'Error'; } catch (_) { /* ignore */ }
           counts.err++;
+          noteErr('a', e, this, () => `size=${data && typeof data.byteLength === 'number' ? data.byteLength : -1}`);
           throw e;
         }
       };
@@ -182,8 +220,9 @@
         try {
           return useClamped ? origRemove.call(this, start, clampedEnd) : origRemove.apply(this, arguments);
         } catch (e) {
-          if (rec) rec.err = e && e.name ? String(e.name) : 'Error';
+          try { if (rec) rec.err = e && e.name ? String(e.name) : 'Error'; } catch (_) { /* ignore */ }
           counts.err++;
+          noteErr('r', e, this, () => `clamped=${useClamped} start=${String(start).slice(0, 20)} end=${String(end).slice(0, 20)}`);
           throw e;
         }
       };
@@ -205,8 +244,9 @@
         try {
           return origAbort.apply(this, arguments);
         } catch (e) {
-          if (rec) rec.err = e && e.name ? String(e.name) : 'Error';
+          try { if (rec) rec.err = e && e.name ? String(e.name) : 'Error'; } catch (_) { /* ignore */ }
           counts.err++;
+          noteErr('x', e, this, '');
           throw e;
         }
       };
@@ -604,6 +644,14 @@
     } catch (e) { /* ignore */ }
   }
 
+  function errSummaryTail() {
+    try {
+      const parts = [];
+      for (const k in errNames) parts.push(`${k}=${errNames[k]}`);
+      return ` errOp=a:${counts.errAppend},r:${counts.errRemove},x:${counts.errAbort} errName=${parts.length ? parts.join(',') : '-'}`;
+    } catch (e) { return ''; }
+  }
+
   function emitSummary() {
     try {
       const a = getEl();
@@ -612,7 +660,7 @@
       const rs = a.readyState;
       const buf = fmtBuf(a.buffered);
       const dec = typeof a.webkitAudioDecodedByteCount === 'number' ? a.webkitAudioDecodedByteCount : 'none';
-      console.info(`[dogakey] diag-summary append=${counts.append} remove=${counts.remove} abort=${counts.abort} clamp=${counts.clamp} err=${counts.err} ksc=${counts.keyStatusChange} sb=${sbLog.length} samples=${samples.length} t=${t} rs=${rs} buf=${buf} dec=${dec} pnow=${Math.round(performance.now())}`);
+      console.info(`[dogakey] diag-summary append=${counts.append} remove=${counts.remove} abort=${counts.abort} clamp=${counts.clamp} err=${counts.err} ksc=${counts.keyStatusChange} sb=${sbLog.length} samples=${samples.length} t=${t} rs=${rs} buf=${buf} dec=${dec} pnow=${Math.round(performance.now())}${errSummaryTail()}`);
     } catch (e) { /* ignore */ }
   }
 
@@ -994,5 +1042,5 @@
   setInterval(emitSummary, SUMMARY_MS);
   setInterval(sampleBoundaryTick, BOUNDARY_SAMPLE_MS);
 
-  window.__dogakeyDiag = { dump, dumpKey, onWaitingForKey, sbLog, keyLog, samples, counts, takeSample, emitSummary, sha256Hex8 };
+  window.__dogakeyDiag = { dump, dumpKey, onWaitingForKey, sbLog, keyLog, samples, counts, errNames, takeSample, emitSummary, sha256Hex8 };
 })();

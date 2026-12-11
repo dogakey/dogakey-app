@@ -37,12 +37,13 @@ The guard checks the player once per second and never reorders your queue.
 | Apple answers a playback request with 401 or `CONTENT_UNAVAILABLE` while playback is stuck | Asks MusicKit to refresh the sign-in, reloads the current song and checks that it plays within about 10 s; only if that fails does it fall back to a reload. |
 | A license request fails with `MEDIA_LICENSE` | Calls play() again after 1 s, at most twice, before any other recovery. |
 | Apple's playback server does not answer (license or certificate request pending for more than 5 s, or a connection timeout / 5xx) | Local recovery stops: no seeking, no song reload, no page reload. A bar at the top says the server is being checked and offers a "try now" button. The app checks the same server again after 5, 10, 20 and then every 30 s (every 60 s after 30 minutes), without cookies or tokens. When the server answers it calls play() once; if nothing plays within 5 s it reloads the song. Pause or next track ends the wait. The bar text is currently in Korean. |
+| Apple's page shows an error dialog ("An error occurred" and similar) | The dialog is logged and saved (see Logs). If it has exactly one visible button labelled OK (or the Korean 확인 / 승인), that button is clicked once after 3 s; at most 3 times in 10 minutes, and not again if the dialog comes back within 5 s. Anything else is left alone. Start with `DOGAKEY_NO_AUTOCLOSE=1` to turn this off. This has passed simulated tests only; it has not yet met a real Apple error dialog. |
 | Page on the wrong storefront (previews only) | Reloads on your account's storefront and restores the queue. |
 
 Nothing happens until you start playback yourself. When you pause, dogakey never starts playback again by itself, not even after a reload or an app restart; it waits until you press play.
 
 Other details:
-- **Fast start.** Playing a large library playlist starts at once with up to 10 songs checked against your storefront's catalog, then reads the whole playlist, leaves out songs the catalog does not have and adds the rest in the background in playlist order or shuffled, in blocks of 100. Next, previous, shuffle and repeat work from the first song. Songs that cannot be resolved get a second try at the end before they are dropped.
+- **Fast start.** Playing a large library playlist starts with one song (the first one, or a random one when shuffle is on), then reads the whole playlist, leaves out songs the catalog does not have and adds the rest in the background in playlist order or shuffled, in blocks of 100. Next, previous, shuffle and repeat work from the first song. Songs that cannot be resolved get a second try at the end before they are dropped. The playlist's song IDs are kept in `localStorage` for 14 days, so the next start of the same playlist skips the read and the first song plays in well under a second.
 - **Shuffle and repeat** survive app restarts.
 - **Back:** on a detail view use the ‹ button next to the Apple Music logo in the sidebar, Alt+Left (Cmd+[ on macOS) or the mouse back button; Alt+Right goes forward. It never goes back to an entry that would need a full page load, so playback is not interrupted.
 - **Locked down.** Only Apple's own pages open inside the app; other links open in your browser, and only as web addresses. Camera, microphone, location and notification requests are refused.
@@ -107,9 +108,10 @@ What the log contains:
 - **The audio element's state when playback freezes**: ready state, current time, buffered ranges, errors and recent media events. This is the data needed to tell a stalled stream from a stuck decoder.
 - **Page warnings and errors, and failed requests** (HTTP 4xx/5xx and network errors), at most 10 lines a minute. Query strings and `#` fragments are cut off, because stream and license URLs carry tokens there. Cookies, tokens and passwords are never written.
 - **Sign-in timeline** (`auth-trace` lines): when MusicKit appeared, when you became signed in, and token changes as the first 6 hex digits of a hash only.
-- **Stall diagnostics**: when playback stalls, the media buffer operations around it and the last 60 s of Chromium media events (`media-<time>.log`).
+- **Stall diagnostics**: when playback stalls, the media buffer operations around it and the last 60 s of Chromium media events (`media-<time>.log`). Media buffer errors are counted by operation and error name.
+- **Error dialogs** (`page-dialog` lines): when Apple's page shows an error dialog, its text, a summary of failed Apple responses in the 20 s before it, and when it went away. A copy of the page (`dialog-<time>.html`) and a screenshot (`dialog-<time>.png`) are saved next to the logs, readable only by you, at most 5 a day and 30 in total.
 
-The logs do contain the titles of the songs you played, playlist IDs and your storefront. Check them before you attach a log to a public issue.
+The logs do contain the titles of the songs you played, playlist IDs and your storefront. The saved dialog pages and screenshots show whatever was on screen, including your library. Check them before you attach a log to a public issue.
 
 `scripts/stats.sh [date-glob]` summarises the logs: app starts, recoveries, reloads, network drops, sign-outs and restore problems.
 
@@ -139,7 +141,7 @@ npm test                                                        # unit tests wit
 node test/guard-sim.js src/guard/player-guard.js stopped 40    # also: frozen, signedout, recover, paused
 ```
 
-`npm test` runs the URL, license-retry, key-delay, queue, server-wait and sign-in recovery tests. `guard-sim.js` runs the guard against a simulated player for the given number of minutes and counts what it did. The `*-electron.js` files need a display and start a real Electron window.
+`npm test` runs the URL, license-retry, key-delay, queue, server-wait, sign-in recovery, stall-diagnostics and error-dialog tests. `guard-sim.js` runs the guard against a simulated player for the given number of minutes and counts what it did. The `*-electron.js` files need a display and start a real Electron window.
 
 ## Project layout
 

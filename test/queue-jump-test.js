@@ -429,16 +429,16 @@ async function test(name, fn) {
     await h.advance(1500);
 
     await h.m.setQueue({ playlist: 'p.BIG01' });
-    await h.advance(500); // first 10 queued, background fill waiting on playLaterDelayMs
-    assert.strictEqual(h.m.queue.items.length, 10, 'only first 10 queued so far');
+    await h.advance(500); // first 1 queued (FAST_FIRST=1), background fill waiting on playLaterDelayMs
+    assert.strictEqual(h.m.queue.items.length, 1, 'only first 1 queued so far');
     await h.m.play();
     await h.advance(2000); // guard ticks while playing
 
-    // Jump to a song already in the first 10 (e.g. 2005)
+    // Jump to a song already in the initial queue (e.g. 2000)
     h.clearCalls();
-    await h.m.setQueue({ playlist: 'p.BIG01', startWith: { id: '2005', type: 'songs' } });
+    await h.m.setQueue({ playlist: 'p.BIG01', startWith: { id: '2000', type: 'songs' } });
     assert.strictEqual(h.calls.origSetQueue.length, 0);
-    assert.strictEqual(h.m.nowPlayingItem.playParams.catalogId, '2005');
+    assert.strictEqual(h.m.nowPlayingItem.playParams.catalogId, '2000');
 
     // Now let the background fill finish (advance 6s)
     await h.advance(6000);
@@ -450,7 +450,7 @@ async function test(name, fn) {
     await h2.advance(1500);
     await h2.m.setQueue({ playlist: 'p.BIG01' });
     await h2.advance(500);
-    assert.strictEqual(h2.m.queue.items.length, 10);
+    assert.strictEqual(h2.m.queue.items.length, 1);
     h2.clearCalls();
     await h2.m.setQueue({ playlist: 'p.BIG01', startWith: { id: '2020', type: 'songs' } });
     assert.strictEqual(h2.calls.origSetQueue.length, 1, 'song not yet filled must fall back to orig setQueue');

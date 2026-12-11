@@ -278,8 +278,9 @@ function makeFakeEnv() {
 
     // Advance 15m + 1ms -> exactly 1 summary line with ksc=1
     advance(15 * 60 * 1000 + 1);
-    assert.strictEqual(infoLogs.length, 1, 'exactly 1 summary line in 15m');
-    assert.ok(infoLogs[0].startsWith('[dogakey] diag-summary ') && infoLogs[0].includes('ksc=1'), 'summary includes ksc=1: ' + infoLogs[0]);
+    const summaries = infoLogs.filter((l) => l.startsWith('[dogakey] diag-summary '));
+    assert.strictEqual(summaries.length, 1, 'exactly 1 summary line in 15m');
+    assert.ok(summaries[0].includes('ksc=1'), 'summary includes ksc=1: ' + summaries[0]);
 
     // Dump key log via clock-frozen and inspect formatted output
     diag.dump('clock-frozen');

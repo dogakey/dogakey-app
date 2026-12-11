@@ -41,7 +41,7 @@
     removeAtRemaining: 4,
     restoreValidMs: 30 * 86400000, // a saved list is kept until restored; a sign-in can come days later
   };
-  const K = { prefs: 'dogakey.prefs', home: 'dogakey.home', restore: 'dogakey.restore', best: 'dogakey.best', last: 'dogakey.lastRefresh', log: 'dogakey.log', cfg: 'dogakey.config', sfFix: 'dogakey.sfFix' };
+  const K = { prefs: 'dogakey.prefs', home: 'dogakey.home', restore: 'dogakey.restore', best: 'dogakey.best', last: 'dogakey.lastRefresh', log: 'dogakey.log', cfg: 'dogakey.config', sfFix: 'dogakey.sfFix', plCache: 'dogakey.plCache.' };
   const store = {
     get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked */ } },
@@ -114,7 +114,7 @@
         if (ev === 'waitingforkey' && a.id === 'apple-music-player') { try { fastfixArm(a); } catch (err) { /* recovery watch is best-effort */ } }
         if ((ev === 'waiting' || ev === 'stalled') && ff && ff.a === a) ff.playing = 0;
       });
-      a.addEventListener('playing', () => { try { fastfixPlaying(a); } catch (err) { /* recovery watch is best-effort */ } });
+      a.addEventListener('playing', () => { try { fastfixPlaying(a); } catch (err) { /* recovery watch is best-effort */ } try { noteFastFirstPlaying(); } catch (err) { /* telemetry only */ } });
     }
     if (m && m !== watchedKit && m.addEventListener) {
       watchedKit = m;
@@ -129,6 +129,7 @@
         try {
           m.addEventListener(ev, () => {
             if (ev === 'shuffleModeDidChange' && m.shuffleMode === 1 && activePlOrder.length) syncUnshuffledOrder(m, activePlOrder);
+            if (ev === 'playbackStateDidChange' && m.playbackState === 2) { try { noteFastFirstPlaying(); } catch (e) { /* telemetry only */ } }
             try { srvWaitOnKitEvent(ev, m); } catch (e) { /* server wait watch is best-effort */ }
             try { updateNowPlayingRow(m); } catch (e) { /* panel update is best-effort */ }
           });
@@ -598,6 +599,7 @@
 
   async function tick() {
     try { watchMedia(kit()); } catch (e) { /* diagnostics only */ }
+    try { installDialogWatch(); } catch (e) { /* dialog watch is best-effort */ }
     const m = kit();
     if (restoring) { resetNoSound(); heartbeat(false); return; }
     applyPrefs(m); trackPrefs(m);
@@ -1437,6 +1439,9 @@
       const durMs = typeof ev.durMs === 'number' && ev.durMs >= 0 ? ev.durMs : (rec ? Math.max(0, now - rec.startAt) : 0);
       if (ev.type === 'done') {
         const status = Number(ev.status) || 0;
+        if (status >= 400 && status < 600) {
+          recordDialogNet(status, '', host + (ep ? '/' + ep : ''), now);
+        }
         if (status >= 500 && status <= 599) {
           srvWaitEnter('http-5xx', { host, ep, status, pendingMs: durMs });
         } else {
@@ -1778,8 +1783,38 @@
   // keep it). Repeat follows the saved setting. Any other setQueue (an album, a song, a restore) cancels the fill.
   const TIMEOUT = Symbol('timeout');
   const strict = async (p, ms) => { const r = await Promise.race([Promise.resolve(p), sleep(ms).then(() => TIMEOUT)]); if (r === TIMEOUT) throw new Error(`timed out after ${ms / 1000} s`); return r; };
-  const FAST_FIRST = 10, FAST_BLOCK = 100;
+  const FAST_FIRST = 1, FAST_BLOCK = 100, FAST_CACHE_TTL_MS = 14 * 86400000, FAST_CACHE_MAX_RETRIES = 2;
   let fastToken = 0;
+  let fastPlayingWait = null;
+  function noteFastFirstPlaying() {
+    try {
+      if (!fastPlayingWait) return;
+      if (fastPlayingWait.token !== fastToken) { fastPlayingWait = null; return; }
+      const w = fastPlayingWait;
+      fastPlayingWait = null;
+      const ms = Math.max(0, Date.now() - w.queuedAt);
+      log(`fast start: first playing ${ms}ms after queued`);
+    } catch (e) { /* telemetry only */ }
+  }
+  const plCacheKey = (pl) => K.plCache + pl;
+  function loadPlCache(pl) {
+    if (!pl) return null;
+    const raw = store.get(plCacheKey(pl));
+    if (!raw || typeof raw !== 'object') return null;
+    if (!Array.isArray(raw.ids) || !raw.ids.length) return null;
+    if (typeof raw.savedAt !== 'number' || !Number.isFinite(raw.savedAt)) return null;
+    if (Date.now() - raw.savedAt > FAST_CACHE_TTL_MS) return null;
+    const ids = raw.ids.filter((id) => typeof id === 'string' && id.length > 0 && !missing.has(id));
+    if (!ids.length) return null;
+    const total = typeof raw.total === 'number' && Number.isFinite(raw.total) && raw.total > 0 ? raw.total : ids.length;
+    return { ids, total, savedAt: raw.savedAt };
+  }
+  function savePlCache(pl, ids, total) {
+    if (!pl || !Array.isArray(ids) || !ids.length) return;
+    const clean = ids.filter((id) => typeof id === 'string' && id.length > 0);
+    if (!clean.length) return;
+    store.set(plCacheKey(pl), { ids: clean, total: typeof total === 'number' && total > 0 ? total : clean.length, savedAt: Date.now() });
+  }
   // Playlist the current queue came from (set by fast start, restore, or playlist setQueue; cleared when playing something else).
   let activePl = '';
   // Original playlist track order (catalog ids) so turning shuffle off restores playlist order rather than fast start's shuffled order.
@@ -1801,6 +1836,7 @@
     const shuf = m.shuffleMode === 1;
     const rep = m.repeatMode;
     const token = ++fastToken, t0 = Date.now();
+    fastPlayingWait = null;
     const cancelled = () => token !== fastToken;
     const base = `/v1/me/library/playlists/${pl}/tracks`;
     const unresolved = (e) => new Set((String(e && e.message).split('resolved:')[1] || '').match(/\d{5,}/g) || []);
@@ -1832,30 +1868,125 @@
       }
       return null;
     };
-    // 1. Start at once: up to 10 songs (from a random place when shuffle is on), checked against the catalog,
-    //    become the queue, so playback starts in about a second and next/previous work from the first song.
-    const head = await readPage(0, 1);
-    if (!head) throw new Error('the playlist could not be read');
-    const total = (head.meta && head.meta.total) || 0;
-    const off = shuf && total > FAST_FIRST ? Math.floor(Math.random() * (total - FAST_FIRST + 1)) : 0;
-    const firstPage = await readPage(off, FAST_FIRST);
-    if (!firstPage) throw new Error('the playlist could not be read');
-    let first = firstPage.data.map(trackId);
-    await check(first);
-    first = first.filter((c) => !missing.has(c));
-    if (shuf) first = shuffled(first);
-    for (let attempt = 1; attempt <= 3 && first.length; attempt++) {
+    const hasQueued = (list) => !!(m.queue && Array.isArray(m.queue.items) && m.queue.items.some((it) => list.includes(catOf(it)) || list.includes(String(it.id))));
+
+    let first = [], total = 0, fastPath = 'read';
+    let headMs = 0, pageMs = 0, checkMs = 0, queueMs = 0, retries = 0;
+
+    // 1a. Fast cache path: pick 1 song from cached playlist order and queue directly without network reads/checks.
+    const cached = loadPlCache(pl);
+    if (cached) {
+      let poolIds = cached.ids.slice();
+      for (let attempt = 0; attempt <= FAST_CACHE_MAX_RETRIES && poolIds.length; attempt++) {
+        if (cancelled()) return m.queue;
+        const pickIdx = shuf ? Math.floor(Math.random() * poolIds.length) : 0;
+        const pick = poolIds[pickIdx];
+        const q0 = Date.now();
+        let queued = false;
+        try {
+          await strict(orig({ songs: [pick] }), 30000);
+          queueMs += Math.max(0, Date.now() - q0);
+          if (cancelled()) return m.queue;
+          if (hasQueued([pick])) {
+            first = [pick];
+            total = cached.total;
+            fastPath = 'cache';
+            queued = true;
+          }
+        } catch (e) {
+          queueMs += Math.max(0, Date.now() - q0);
+          if (cancelled()) return m.queue;
+          const bad = unresolved(e);
+          bad.forEach((c) => missing.add(c));
+          log(`fast start: cached song failed (attempt ${attempt + 1}/${FAST_CACHE_MAX_RETRIES + 1}): ${e && e.message}`);
+        }
+        if (queued) break;
+        poolIds = poolIds.filter((id) => id !== pick && !missing.has(id));
+        if (poolIds.length) store.set(plCacheKey(pl), { ids: poolIds, total: cached.total, savedAt: cached.savedAt });
+        else store.del(plCacheKey(pl));
+        retries++;
+      }
+    }
+
+    // 1b. Read path (no valid cache, storage blocked, or cache retries exhausted):
+    //     start at once with 1 song (from a random place when shuffle is on), checked against the catalog.
+    if (!first.length) {
+      fastPath = 'read';
+      const h0 = Date.now();
+      const head = await readPage(0, 1);
+      headMs = Math.max(0, Date.now() - h0);
       if (cancelled()) return m.queue;
-      try { await strict(orig({ songs: first }), 30000); break; }
-      catch (e) {
-        const bad = unresolved(e);
-        if (!bad.size) { log(`fast start: queueing the first ${first.length} songs failed (try ${attempt}): ${e && e.message}`); await sleep(1000 * attempt); continue; }
-        bad.forEach((c) => missing.add(c)); first = first.filter((c) => !bad.has(c));
+      if (!head) throw new Error('the playlist could not be read');
+      total = (head.meta && head.meta.total) || 0;
+      const triedOffs = new Set();
+      for (let pickTry = 0; pickTry < 3 && total > 0 && !first.length; pickTry++) {
+        if (cancelled()) return m.queue;
+        let off = 0;
+        if (shuf && total > FAST_FIRST) {
+          const maxOff = total - FAST_FIRST + 1;
+          off = Math.floor(Math.random() * maxOff);
+          for (let g = 0; g < 8 && triedOffs.has(off); g++) off = Math.floor(Math.random() * maxOff);
+          if (triedOffs.has(off)) {
+            for (let k = 0; k < maxOff; k++) { if (!triedOffs.has(k)) { off = k; break; } }
+          }
+        } else {
+          off = pickTry;
+          if (off >= total) break;
+        }
+        triedOffs.add(off);
+        let firstPage;
+        const pageLim = pickTry === 0 ? FAST_FIRST : Math.min(10, total - off);
+        if (off === 0 && pageLim === FAST_FIRST && head.data && head.data.length >= FAST_FIRST) {
+          firstPage = { data: head.data.slice(0, FAST_FIRST), meta: head.meta };
+        } else {
+          const p0 = Date.now();
+          firstPage = await readPage(off, pageLim);
+          pageMs += Math.max(0, Date.now() - p0);
+          if (cancelled()) return m.queue;
+          if (!firstPage) throw new Error('the playlist could not be read');
+        }
+        let cand = firstPage.data.map(trackId);
+        const c0 = Date.now();
+        await check(cand);
+        checkMs += Math.max(0, Date.now() - c0);
+        if (cancelled()) return m.queue;
+        cand = cand.filter((c) => !missing.has(c));
+        if (shuf) cand = shuffled(cand);
+        if (cand.length > FAST_FIRST) cand = cand.slice(0, FAST_FIRST);
+        if (!cand.length) { retries++; continue; }
+        for (let attempt = 1; attempt <= 3 && cand.length; attempt++) {
+          if (cancelled()) return m.queue;
+          const q0 = Date.now();
+          try {
+            await strict(orig({ songs: cand }), 30000);
+            queueMs += Math.max(0, Date.now() - q0);
+            if (cancelled()) return m.queue;
+            if (hasQueued(cand)) { first = cand; break; }
+            retries++;
+            break;
+          } catch (e) {
+            queueMs += Math.max(0, Date.now() - q0);
+            const bad = unresolved(e);
+            retries++;
+            if (!bad.size) { log(`fast start: queueing the first ${cand.length} songs failed (try ${attempt}): ${e && e.message}`); await sleep(1000 * attempt); continue; }
+            bad.forEach((c) => missing.add(c)); cand = cand.filter((c) => !bad.has(c));
+          }
+        }
       }
     }
     if (cancelled()) return m.queue;
-    if (!m.queue.items.some((it) => first.includes(catOf(it)) || first.includes(String(it.id)))) throw new Error('the first songs could not be queued');
-    log(`fast start: ${m.queue.items.length} songs queued after ${((Date.now() - t0) / 1000).toFixed(1)} s (of ${total}, shuffle ${shuf ? 'on' : 'off'}, repeat ${rep}); reading and ordering the rest`);
+    if (!first.length || !hasQueued(first)) throw new Error('the first songs could not be queued');
+    const queuedAt = Date.now();
+    try {
+      fastPlayingWait = { token, queuedAt };
+      try { watchMedia(m); } catch (e) { /* ignore if DOM unavailable */ }
+      if (m.playbackState === 2) noteFastFirstPlaying();
+    } catch (e) { /* telemetry only */ }
+    let stepSuffix = '';
+    try {
+      stepSuffix = ` | path=${fastPath} steps head=${headMs} page=${pageMs} check=${checkMs} queue=${queueMs} retries=${retries}`;
+    } catch (e) { /* telemetry only */ }
+    log(`fast start: ${m.queue.items.length} songs queued after ${((queuedAt - t0) / 1000).toFixed(1)} s (of ${total}, shuffle ${shuf ? 'on' : 'off'}, repeat ${rep}); reading and ordering the rest${stepSuffix}`);
     // 2. In the background: read the whole playlist, leave out songs the catalog does not have, order the rest
     //    (playlist order after the first songs, or shuffled) and append it in blocks.
     fillState = { done: false, complete: false, total, token };
@@ -1865,6 +1996,21 @@
         const offs = []; for (let o = 0; o < total; o += 100) offs.push(o);
         const pages = await pool(offs, 4, (o) => readPage(o));
         if (cancelled()) return;
+        const actualTotal = pages[0] && pages[0].meta && typeof pages[0].meta.total === 'number' ? pages[0].meta.total : total;
+        if (actualTotal > total) {
+          const extraOffs = [];
+          for (let o = offs.length * 100; o < actualTotal; o += 100) extraOffs.push(o);
+          if (extraOffs.length) {
+            const extraPages = await pool(extraOffs, 4, (o) => readPage(o));
+            if (cancelled()) return;
+            pages.push(...extraPages);
+          }
+          total = actualTotal;
+          if (fillState && fillState.token === token) fillState.total = total;
+        } else if (actualTotal > 0 && actualTotal < total) {
+          total = actualTotal;
+          if (fillState && fillState.token === token) fillState.total = total;
+        }
         const readFailed = pages.some((pg) => !pg);
         const have = new Set(first), all = [];
         const orderedSeen = new Set(), orderedAll = [];
@@ -1932,6 +2078,9 @@
           syncUnshuffledOrder(m, activePlOrder);
         }
         complete = !readFailed && failedBlocks === 0;
+        if (complete && !cancelled() && activePlOrder.length) {
+          savePlCache(pl, activePlOrder, total);
+        }
         log(`fast start: queue ${complete ? 'completed' : 'INCOMPLETE'}, ${m.queue.items.length} songs after ${((Date.now() - t0) / 1000).toFixed(1)} s (${added} of ${rest.length} appended, ${skipped} unavailable left out${recovered ? ', ' + recovered + ' added on the second pass' : ''}${readFailed ? ', reading stopped early' : ''}${failedBlocks ? ', ' + failedBlocks + ' block(s) failed' : ''})`);
       } catch (e) { log('fast start: background fill failed: ' + (e && e.message)); }
       finally { if (token === fastToken) fillState = { done: true, complete, total, token }; }
@@ -2343,7 +2492,400 @@
     post('hb', { url: location.href, want });
   }
 
+  // ---- page error dialog watcher + conditional auto-close ----------------------------------------------
+  // Logs when an Apple Music error modal ("오류가 발생했습니다", "문제가 발생했습니다", "An error occurred",
+  // "There was a problem") appears and when it disappears. The only action is the guarded single acknowledge-button click below;
+  // it never reloads, navigates, or calls play().
+  const DIALOG_ERR_RE = /오류가 발생했습니다|문제가 발생했습니다|An error occurred|There was a problem/i;
+  const DIALOG_SELECTOR = '[role="alertdialog"], [role="dialog"], dialog, [aria-modal="true"], [class*="modal"], [class*="dialog"]';
+  const DIALOG_NET_WINDOW_MS = 20000;
+  const recentNetErrors = [];
+  const activeDialogs = new Map();
+  let dialogObserver = null;
+
+  function cleanDialogText(s, maxLen) {
+    let x = String(s == null ? '' : s)
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    x = x
+      .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
+      .replace(/((?:music-user-token|media-user-token|authorization|cookie|set-cookie|token|license|passwd|password|secret)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;\x7d\]]+)/gi, '$1[REDACTED]')
+      .replace(/\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}/g, '[JWT]')
+      .replace(/[A-Za-z0-9+/_=-]{40,}/g, '[LONG]');
+    return maxLen ? x.slice(0, maxLen).trim() : x;
+  }
+
+  function recordDialogNet(status, method, where, at) {
+    try {
+      const code = Number(status) || 0;
+      if (code < 400 || code >= 600) return;
+      const now = typeof at === 'number' && Number.isFinite(at) ? at : Date.now();
+      const m = String(method || '').replace(/[^\w-]/g, '').slice(0, 10);
+      const w = cleanDialogText(String(where || '').replace(/[?#][^\s"')]*/g, ''), 120);
+      recentNetErrors.push({ status: code, method: m, where: w, at: now });
+      while (recentNetErrors.length > 30) recentNetErrors.shift();
+      while (recentNetErrors.length && now - recentNetErrors[0].at > 60000) recentNetErrors.shift();
+    } catch (e) { /* observation only */ }
+  }
+
+  try {
+    if (Array.isArray(window.__dogakeyRecentHttpErrors)) {
+      for (const ev of window.__dogakeyRecentHttpErrors) {
+        if (ev && typeof ev === 'object') recordDialogNet(ev.status, ev.method, ev.where, ev.at);
+      }
+    }
+  } catch (e) { /* best-effort */ }
+
+  window.__dogakeyOnHttpNet = (ev) => {
+    if (!ev || typeof ev !== 'object') return;
+    recordDialogNet(ev.status, ev.method, ev.where, ev.at);
+  };
+
+  function summarizeRecentNet(now) {
+    const cutoff = now - DIALOG_NET_WINDOW_MS;
+    const picked = [];
+    const seen = new Set();
+    for (let i = recentNetErrors.length - 1; i >= 0; i--) {
+      const r = recentNetErrors[i];
+      if (!r || r.at < cutoff || r.at > now + 1000) continue;
+      const label = [r.status, r.method, r.where].filter(Boolean).join(' ');
+      if (!label || seen.has(label)) continue;
+      seen.add(label);
+      const ageS = Math.max(0, Math.round((now - r.at) / 1000));
+      picked.push(`${label} (${ageS}s ago)`);
+      if (picked.length >= 3) break;
+    }
+    return picked.join('; ');
+  }
+
+  const elText = (el) => {
+    if (!el || typeof el !== 'object') return '';
+    return typeof el.innerText === 'string' ? el.innerText : String(el.textContent || '');
+  };
+
+  function isDialogCandidate(el) {
+    if (!el || typeof el !== 'object') return false;
+    if (el.nodeType !== undefined && el.nodeType !== 1) return false;
+    const id = String(el.id || '');
+    if (id.startsWith('dogakey-')) return false;
+    const tag = String(el.tagName || '').toUpperCase();
+    const role = typeof el.getAttribute === 'function' ? String(el.getAttribute('role') || '').toLowerCase() : String(el.role || '').toLowerCase();
+    const ariaModal = typeof el.getAttribute === 'function' ? String(el.getAttribute('aria-modal') || '').toLowerCase() : '';
+    const cls = typeof el.getAttribute === 'function' ? String(el.getAttribute('class') || el.className || '') : String(el.className || '');
+    return role === 'alertdialog' || role === 'dialog' || tag === 'DIALOG' || ariaModal === 'true' || /\b[\w-]*(?:alertdialog|dialog|modal)[\w-]*\b/i.test(cls);
+  }
+
+  function isElementVisible(el) {
+    if (!el || typeof el !== 'object') return false;
+    if (el.isConnected === false) return false;
+    if (typeof document !== 'undefined' && document.body && typeof document.body.contains === 'function') {
+      try { if (el !== document.body && !document.body.contains(el)) return false; } catch (e) { /* ignore */ }
+    }
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('hidden')) return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') return false;
+    if (typeof el.closest === 'function') {
+      try { if (el.closest('[hidden], [aria-hidden="true"]')) return false; } catch (e) { /* ignore */ }
+    }
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden' || el.style.opacity === '0')) return false;
+    if (typeof window.getComputedStyle === 'function') {
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+      } catch (e) { /* ignore */ }
+    }
+    return true;
+  }
+
+  function extractDialogInfo(el) {
+    let title = '-';
+    let buttons = '-';
+    if (typeof el.querySelectorAll === 'function') {
+      try {
+        const titleNodes = Array.from(el.querySelectorAll('h1, h2, h3, [role="heading"], .title, [class*="title"], [class*="header"]') || []);
+        for (const tn of titleNodes) {
+          if (!isElementVisible(tn)) continue;
+          const t = cleanDialogText(elText(tn), 60);
+          if (t) { title = t; break; }
+        }
+      } catch (e) { /* ignore */ }
+      try {
+        const btnNodes = Array.from(el.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]') || []);
+        const btnNames = [];
+        for (const bn of btnNodes) {
+          if (!isElementVisible(bn)) continue;
+          const raw = elText(bn) || (typeof bn.getAttribute === 'function' ? bn.getAttribute('value') : bn.value) || '';
+          const b = cleanDialogText(raw, 30);
+          if (b) btnNames.push(b);
+        }
+        if (btnNames.length) buttons = cleanDialogText(btnNames.join(','), 80) || '-';
+      } catch (e) { /* ignore */ }
+    }
+    const body = cleanDialogText(elText(el), 120) || '-';
+    return { title, body, buttons, sig: `${title}|${body}|${buttons}` };
+  }
+
+  const DIALOG_HTML_MAX = 20000;
+  const DIALOG_VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
+  const DIALOG_SKIP_TAGS = new Set(['script', 'style', 'noscript']);
+  const DIALOG_MOCK_ATTRS = ['class', 'role', 'id', 'type', 'aria-modal', 'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-hidden', 'aria-live', 'aria-expanded', 'aria-selected', 'aria-disabled'];
+  const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const escAttr = (s) => escHtml(s).replace(/"/g, '&quot;');
+  const keepDialogAttr = (name) => {
+    const n = String(name || '').toLowerCase();
+    return n === 'class' || n === 'role' || n === 'id' || n === 'type' || n.startsWith('aria-');
+  };
+
+  function collectDialogAttrs(el) {
+    const out = [];
+    const seen = new Set();
+    const pushAttr = (name, val) => {
+      const n = String(name || '').toLowerCase();
+      if (!keepDialogAttr(n) || seen.has(n)) return;
+      if (val == null) return;
+      const cleaned = cleanDialogText(String(val), 200);
+      if (!cleaned && n !== 'type') return;
+      seen.add(n);
+      out.push(`${n}="${escAttr(cleaned)}"`);
+    };
+    if (el.attributes && typeof el.attributes.length === 'number') {
+      for (let i = 0; i < el.attributes.length; i++) {
+        const a = el.attributes[i];
+        if (a && a.name) pushAttr(a.name, a.value);
+      }
+    } else if (typeof el.getAttribute === 'function') {
+      for (const name of DIALOG_MOCK_ATTRS) {
+        const v = el.getAttribute(name);
+        if (v !== null && v !== undefined) pushAttr(name, v);
+      }
+    }
+    if (!seen.has('id') && el.id) pushAttr('id', el.id);
+    if (!seen.has('class') && el.className) pushAttr('class', el.className);
+    return out;
+  }
+
+  function sanitizeDialogHtml(el, maxLen = DIALOG_HTML_MAX) {
+    if (!el || typeof el !== 'object') return '';
+    const parts = [];
+    let len = 0;
+    const push = (s) => {
+      if (!s || len >= maxLen) return;
+      const take = len + s.length > maxLen ? s.slice(0, maxLen - len) : s;
+      parts.push(take);
+      len += take.length;
+    };
+    const walk = (node) => {
+      if (!node || len >= maxLen) return;
+      if (node.nodeType === 3) {
+        const t = cleanDialogText(node.nodeValue != null ? node.nodeValue : node.textContent || '');
+        if (t) push(escHtml(t));
+        return;
+      }
+      if (node.nodeType !== undefined && node.nodeType !== 1) return;
+      const tag = String(node.tagName || 'div').toLowerCase().replace(/[^a-z0-9:-]/g, '') || 'div';
+      if (DIALOG_SKIP_TAGS.has(tag)) return;
+      const attrs = collectDialogAttrs(node);
+      push(attrs.length ? `<${tag} ${attrs.join(' ')}>` : `<${tag}>`);
+      if (DIALOG_VOID_TAGS.has(tag)) return;
+      if (node.childNodes && typeof node.childNodes.length === 'number' && node.childNodes.length > 0) {
+        for (let i = 0; i < node.childNodes.length && len < maxLen; i++) {
+          walk(node.childNodes[i]);
+        }
+      } else {
+        if (typeof node._text === 'string' && node._text) {
+          const t = cleanDialogText(node._text);
+          if (t) push(escHtml(t));
+        } else if ((!node.children || node.children.length === 0) && typeof node.textContent === 'string' && node.textContent) {
+          const t = cleanDialogText(node.textContent);
+          if (t) push(escHtml(t));
+        }
+        if (node.children && node.children.length) {
+          for (let i = 0; i < node.children.length && len < maxLen; i++) {
+            walk(node.children[i]);
+          }
+        }
+      }
+      push(`</${tag}>`);
+    };
+    walk(el);
+    return parts.join('').slice(0, maxLen);
+  }
+
+  function summarizeRecentRecovery(now) {
+    try {
+      const entries = store.get(K.log);
+      if (!Array.isArray(entries) || entries.length === 0) return { count: 0, last: '' };
+      let count = 0;
+      let last = '';
+      for (let i = 0; i < entries.length; i++) {
+        const line = String(entries[i] || '');
+        if (line.length < 21) continue;
+        const tsMs = Date.parse(line.slice(0, 19).replace(' ', 'T'));
+        if (!Number.isFinite(tsMs)) continue;
+        const age = now - tsMs;
+        if (age < -1000 || age > DIALOG_NET_WINDOW_MS) continue;
+        const body = line.slice(20);
+        if (body.startsWith('page-dialog')) continue;
+        if (/(?:^|\b)(?:recovery|fastfix|license retry)\b/i.test(body)) {
+          count++;
+          last = cleanDialogText(body, 120);
+        }
+      }
+      return { count, last };
+    } catch (e) {
+      return { count: 0, last: '' };
+    }
+  }
+
+  const AUTOCLOSE_DELAY_MS = 3000;
+  const AUTOCLOSE_WINDOW_MS = 10 * 60 * 1000;
+  const AUTOCLOSE_MAX = 3;
+  const AUTOCLOSE_RECUR_MS = 5000;
+  const AUTOCLOSE_BTN_RE = /^(승인|확인|OK)$/i;
+  const autoCloseTimes = [];
+  let lastAutoCloseAt = 0;
+
+  function autoCloseDisabled() {
+    try { return window.__dogakeyNoAutoclose === true; } catch (e) { return false; }
+  }
+
+  // Schedules a single confirm-button click for a freshly shown error dialog. The delay lets the
+  // evidence capture (HTML + PNG) finish first. Only a dialog with exactly one visible button whose
+  // label is a plain acknowledge word is touched; anything else is logged and left alone.
+  function scheduleAutoClose(el, shownAt) {
+    try {
+      if (autoCloseDisabled()) return;
+      if (lastAutoCloseAt && shownAt - lastAutoCloseAt < AUTOCLOSE_RECUR_MS) {
+        log('page-dialog autoclose-skip reason=recurred');
+        return;
+      }
+      const info = activeDialogs.get(el);
+      if (!info) return;
+      info.timer = setTimeout(() => { attemptAutoClose(el, info); }, AUTOCLOSE_DELAY_MS);
+    } catch (e) { /* best-effort */ }
+  }
+
+  function attemptAutoClose(el, info) {
+    try {
+      if (autoCloseDisabled() || activeDialogs.get(el) !== info || info.clicked) return;
+      if (!isElementVisible(el) || !DIALOG_ERR_RE.test(elText(el) || '')) return;
+      const now = Date.now();
+      if (lastAutoCloseAt && now - lastAutoCloseAt < AUTOCLOSE_RECUR_MS) { log('page-dialog autoclose-skip reason=recurred'); return; }
+      while (autoCloseTimes.length && now - autoCloseTimes[0] > AUTOCLOSE_WINDOW_MS) autoCloseTimes.shift();
+      if (autoCloseTimes.length >= AUTOCLOSE_MAX) { log('page-dialog autoclose-skip reason=rate'); return; }
+      if (typeof el.querySelectorAll !== 'function') { log('page-dialog autoclose-skip reason=no-query'); return; }
+      const visibleButtons = Array.from(el.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"]') || [])
+        .filter((b) => isElementVisible(b));
+      const enabled = visibleButtons.filter((b) => !(b.disabled === true || (typeof b.getAttribute === 'function' && b.getAttribute('aria-disabled') === 'true')));
+      if (enabled.length !== visibleButtons.length) { log('page-dialog autoclose-skip reason=disabled-button'); return; }
+      if (visibleButtons.length !== 1) { log(`page-dialog autoclose-skip reason=buttons-${visibleButtons.length}`); return; }
+      const btn = visibleButtons[0];
+      const label = cleanDialogText(elText(btn) || (typeof btn.getAttribute === 'function' ? btn.getAttribute('value') : btn.value) || '', 30);
+      if (!AUTOCLOSE_BTN_RE.test(label)) { log('page-dialog autoclose-skip reason=label'); return; }
+      info.clicked = true;
+      autoCloseTimes.push(now);
+      lastAutoCloseAt = now;
+      let ok = true;
+      try { btn.click(); } catch (e) { ok = false; }
+      let playing = '-';
+      try { const a = playerElement(); if (a) playing = a.paused ? 'false' : 'true'; } catch (e) { /* ignore */ }
+      log(`page-dialog autoclose ok=${ok} playing=${playing}`);
+    } catch (e) { /* best-effort */ }
+  }
+
+  function checkDialogs() {
+    try {
+      if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+      const now = Date.now();
+      const raw = Array.from(document.querySelectorAll(DIALOG_SELECTOR) || []);
+      const matched = [];
+      for (const el of raw) {
+        if (!isDialogCandidate(el) || !isElementVisible(el)) continue;
+        const txt = elText(el);
+        if (!txt || !DIALOG_ERR_RE.test(txt)) continue;
+        matched.push(el);
+      }
+      const visibleNow = matched.filter((el) => !matched.some((other) => other !== el && typeof el.contains === 'function' && el.contains(other)));
+      const visibleSet = new Set(visibleNow);
+
+      for (const [el, info] of Array.from(activeDialogs.entries())) {
+        if (!visibleSet.has(el)) {
+          try { if (info.timer) clearTimeout(info.timer); } catch (e) { /* ignore */ }
+          activeDialogs.delete(el);
+          const sec = Math.max(0, (now - info.shownAt) / 1000).toFixed(1);
+          const rec = summarizeRecentRecovery(now);
+          const recPart = rec.count > 0 ? ` rec=${rec.count} last=${JSON.stringify(rec.last)}` : ' rec=0';
+          log(`page-dialog gone after=${sec}s${recPart}`);
+        }
+      }
+
+      const hasActiveSig = (sig) => {
+        for (const info of activeDialogs.values()) if (info.sig === sig) return true;
+        return false;
+      };
+
+      for (const el of visibleNow) {
+        if (activeDialogs.has(el)) continue;
+        const info = extractDialogInfo(el);
+        if (hasActiveSig(info.sig)) continue;
+        activeDialogs.set(el, { shownAt: now, sig: info.sig });
+        const m = kit();
+        let st = '-', idx = '-';
+        try { if (m && typeof m.playbackState === 'number') st = m.playbackState; } catch (e) { /* ignore */ }
+        try { if (m && m.queue && typeof m.queue.position === 'number') idx = m.queue.position; } catch (e) { /* ignore */ }
+        let elT = '-';
+        try {
+          const a = playerElement();
+          if (a && Number.isFinite(Number(a.currentTime))) elT = Number(a.currentTime).toFixed(1);
+        } catch (e) { /* ignore */ }
+        const netSum = summarizeRecentNet(now);
+        const netPart = netSum ? ` net=${JSON.stringify(netSum)}` : '';
+        log(`page-dialog shown title=${JSON.stringify(info.title)} body=${JSON.stringify(info.body)} buttons=${JSON.stringify(info.buttons)} state=${st} idx=${idx} t=${elT}${netPart}`);
+        try {
+          const html = sanitizeDialogHtml(el, DIALOG_HTML_MAX);
+          if (html) {
+            console.info('[dogakey] page-dialog-html ' + JSON.stringify({
+              at: now,
+              title: info.title,
+              buttons: info.buttons,
+              state: st,
+              idx,
+              t: elT,
+              html,
+            }));
+          }
+        } catch (e) { /* dialog html capture is best-effort */ }
+        scheduleAutoClose(el, now);
+      }
+    } catch (e) { /* dialog watch is best-effort */ }
+  }
+
+  function installDialogWatch() {
+    try {
+      checkDialogs();
+      if (dialogObserver || typeof MutationObserver !== 'function' || typeof document === 'undefined') return;
+      const root = document.documentElement || document.body;
+      if (!root) return;
+      dialogObserver = new MutationObserver(() => { checkDialogs(); });
+      dialogObserver.observe(root, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'open', 'role', 'aria-modal'],
+      });
+    } catch (e) { /* dialog watch is best-effort */ }
+  }
+
+  function stopDialogWatch() {
+    try { for (const info of activeDialogs.values()) { if (info.timer) clearTimeout(info.timer); } activeDialogs.clear(); } catch (e) { /* ignore */ }
+    if (dialogObserver) {
+      try { dialogObserver.disconnect(); } catch (e) { /* ignore */ }
+      dialogObserver = null;
+    }
+  }
+
   (async () => {
+    installDialogWatch();
     await restoreIfPending();
     let tickGen = 0;
     const timer = setInterval(async () => {
@@ -2351,6 +2893,6 @@
       const my = ++tickGen; ticking = true; tickStart = Date.now();
       try { await tick(); } catch (e) { console.warn('[dogakey]', e); } finally { if (my === tickGen) ticking = false; }
     }, 1000);
-    window.__dogakeyStop = () => { clearInterval(timer); clearQueueScrollWatch(); srvWaitCleanup(); log('guard stopped'); };
+    window.__dogakeyStop = () => { clearInterval(timer); clearQueueScrollWatch(); srvWaitCleanup(); stopDialogWatch(); log('guard stopped'); };
   })();
 })();

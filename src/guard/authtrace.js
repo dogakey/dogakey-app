@@ -73,6 +73,13 @@
       let u;
       try { u = new URL(String(rawUrl), g.location && g.location.href); } catch (e) { return; }
       if (!APPLE_HOST.test(u.hostname)) return;
+      try {
+        const netEv = { status, method: word(method, 10), where: `${u.host}${u.pathname}`.slice(0, 120), at: Date.now() };
+        if (!Array.isArray(g.__dogakeyRecentHttpErrors)) g.__dogakeyRecentHttpErrors = [];
+        g.__dogakeyRecentHttpErrors.push(netEv);
+        if (g.__dogakeyRecentHttpErrors.length > 30) g.__dogakeyRecentHttpErrors.shift();
+        if (typeof g.__dogakeyOnHttpNet === 'function') g.__dogakeyOnHttpNet(netEv);
+      } catch (e) { /* signal only */ }
       // A 401 is handed to the player guard (if loaded) as status + host/path; the guard decides what to do.
       if (status === 401) {
         try { if (typeof g.__dogakeyOnAppleAuthFail === 'function') g.__dogakeyOnAppleAuthFail({ status, where: `${u.host}${u.pathname}`.slice(0, 200) }); } catch (e) { /* signal only */ }

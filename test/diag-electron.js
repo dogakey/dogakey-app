@@ -337,8 +337,12 @@ async function run() {
     assert.ok(normal.normalTime > 0.5, 'audio actually played during normal window: t=' + normal.normalTime);
     assert.ok(normal.diagBeforeStall && normal.diagBeforeStall.append > 0, 'append count > 0');
     const logBeforeStall = fs.existsSync(LOG_FILE) ? fs.readFileSync(LOG_FILE, 'utf8') : '';
-    const diagLinesBefore = logBeforeStall.split('\n').filter((l) => l.includes('[dogakey] diag-'));
-    assert.strictEqual(diagLinesBefore.length, 0, 'C3: 0 diag lines written during normal playback (got ' + diagLinesBefore.length + ')');
+    const allDiagBefore = logBeforeStall.split('\n').filter((l) => l.includes('[dogakey] diag-'));
+    // The two deliberate exceptions of criterion 1 (bad remove, bad append) each leave one diag-sb-err detail line.
+    const sbErrBefore = allDiagBefore.filter((l) => l.includes('[dogakey] diag-sb-err'));
+    assert.strictEqual(sbErrBefore.length, 2, 'C3: one diag-sb-err line per deliberate exception (got ' + sbErrBefore.length + ')');
+    const diagLinesBefore = allDiagBefore.filter((l) => !l.includes('[dogakey] diag-sb-err'));
+    assert.strictEqual(diagLinesBefore.length, 0, 'C3: 0 other diag lines written during normal playback (got ' + diagLinesBefore.length + ')');
 
     // Criterion 2: Remove buffer at playhead to induce real stall (waiting + rs <= 2)
     const stall = await wc.executeJavaScript('window.__triggerBufferRemoveStall()');

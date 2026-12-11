@@ -1,13 +1,13 @@
 {
   "name": "dogakey-app",
-  "version": "0.1.0-beta",
+  "version": "0.2.0-beta",
   "description": "Stable Apple Music desktop player (web player + guard) on castLabs Electron (Widevine)",
   "main": "src/main.js",
   "homepage": "https://github.com/dogakey/dogakey-app",
   "scripts": {
     "start": "electron .",
     "dist:linux": "electron-builder --linux --x64",
-    "test": "node test/url-test.js && node test/errretry-unit.test.js && node test/keydelay-unit.test.js && node test/keydelay-order.test.js && node test/appendlog-unit.test.js && node test/skip-recovery-test.js && node test/queue-jump-test.js && node test/srvwait-unit.test.js && node test/authfast-srvwait-unit.test.js"
+    "test": "node test/url-test.js && node test/errretry-unit.test.js && node test/keydelay-unit.test.js && node test/keydelay-order.test.js && node test/appendlog-unit.test.js && node test/skip-recovery-test.js && node test/queue-jump-test.js && node test/srvwait-unit.test.js && node test/authfast-srvwait-unit.test.js && node test/key-unit.js && node test/diag-unit.js && node test/diag-errname-unit.test.js && node test/dialoglog-unit.test.js && node test/dialogautoclose-unit.test.js"
   },
   "license": "MIT",
   "engines": {

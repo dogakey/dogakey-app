@@ -214,6 +214,147 @@ function mediaDumpOnGuardLine(ring, delayMs) {
   return on;
 }
 
+function createDialogEvidenceHandler(dir, capturePage, writeLine, opts) {
+  const o = Object.assign({ perDay: 5, maxTotal: 30, nowFn: () => Date.now() }, opts);
+  const z = (n) => String(n).padStart(2, '0');
+  let pendingStem = '';
+  let pendingDay = '';
+  let pendingAt = 0;
+  let lastShown = '';
+  let seq = 0;
+
+  const formatTs = (ms) => {
+    const d = new Date(ms);
+    const day = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}`;
+    const time = `${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+    const iso = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+    return { day, stamp: `${day}-${time}`, iso };
+  };
+
+  const allocStem = (ms) => {
+    const { day, stamp, iso } = formatTs(ms);
+    let stem = `dialog-${stamp}`;
+    try {
+      if (fs.existsSync(path.join(dir, `${stem}.html`)) || fs.existsSync(path.join(dir, `${stem}.png`))) {
+        seq = (seq + 1) % 10000;
+        stem = `dialog-${stamp}-${String(seq).padStart(2, '0')}`;
+      }
+    } catch (e) { /* ignore */ }
+    return { day, stem, iso };
+  };
+
+  const prune = (targetDay) => {
+    try {
+      const entries = [];
+      for (const name of fs.readdirSync(dir)) {
+        const m = /^dialog-(\d{8})-.+\.(html|png)$/.exec(name);
+        if (!m) continue;
+        const full = path.join(dir, name);
+        try {
+          const st = fs.statSync(full);
+          entries.push({ name, full, day: m[1], stem: name.replace(/\.(html|png)$/, ''), mtimeMs: st.mtimeMs });
+        } catch (e) { /* ignore */ }
+      }
+      if (targetDay) {
+        const byStem = new Map();
+        for (const it of entries) {
+          if (it.day !== targetDay) continue;
+          const prev = byStem.get(it.stem);
+          if (!prev || it.mtimeMs < prev.mtimeMs) byStem.set(it.stem, { stem: it.stem, mtimeMs: it.mtimeMs, items: prev ? prev.items.concat(it) : [it] });
+          else prev.items.push(it);
+        }
+        const stems = Array.from(byStem.values()).sort((a, b) => a.mtimeMs - b.mtimeMs || a.stem.localeCompare(b.stem));
+        if (stems.length > o.perDay) {
+          const dropCount = stems.length - o.perDay;
+          for (let i = 0; i < dropCount; i++) {
+            for (const it of stems[i].items) {
+              try { fs.unlinkSync(it.full); it.deleted = true; } catch (e) { /* ignore */ }
+            }
+          }
+        }
+      }
+      const alive = entries.filter((it) => !it.deleted).sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+      if (alive.length > o.maxTotal) {
+        const dropFiles = alive.length - o.maxTotal;
+        for (let i = 0; i < dropFiles; i++) {
+          try { fs.unlinkSync(alive[i].full); } catch (e) { /* ignore */ }
+        }
+      }
+    } catch (e) { /* rotation is best-effort */ }
+  };
+
+  const writeSecured = (filePath, data) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, data, { mode: 0o600 });
+    try { fs.chmodSync(filePath, 0o600); } catch (e) { /* ignore */ }
+  };
+
+  function onConsole(msg) {
+    try {
+      if (typeof msg !== 'string') return false;
+      if (msg.startsWith('[dogakey] page-dialog shown')) {
+        const now = o.nowFn();
+        const { day, stem } = allocStem(now);
+        pendingStem = stem;
+        pendingDay = day;
+        pendingAt = now;
+        lastShown = sanitizeDiag(msg);
+        if (typeof capturePage === 'function') {
+          Promise.resolve()
+            .then(() => capturePage())
+            .then((img) => {
+              if (!img) return;
+              const buf = Buffer.isBuffer(img) ? img : (typeof img.toPNG === 'function' ? img.toPNG() : null);
+              if (!buf || !buf.length) return;
+              const filePath = path.join(dir, `${stem}.png`);
+              writeSecured(filePath, buf);
+              prune(day);
+            })
+            .catch((e) => {
+              try { writeLine(`[guard] page-dialog-png save-failed err=${e && e.message ? e.message : String(e)}`); } catch (_) {}
+            });
+        }
+        return false;
+      }
+      if (msg.startsWith('[dogakey] page-dialog-html ')) {
+        const now = o.nowFn();
+        let stem = pendingStem;
+        let day = pendingDay;
+        let iso = formatTs(now).iso;
+        if (!stem || now - pendingAt > 3000) {
+          const allocated = allocStem(now);
+          stem = allocated.stem;
+          day = allocated.day;
+          iso = allocated.iso;
+          pendingStem = stem;
+          pendingDay = day;
+          pendingAt = now;
+        }
+        try {
+          const raw = msg.slice('[dogakey] page-dialog-html '.length);
+          const parsed = JSON.parse(raw);
+          const html = typeof parsed === 'string' ? parsed : (parsed && typeof parsed.html === 'string' ? parsed.html : '');
+          const summarySrc = lastShown || (parsed && parsed.title ? `title=${JSON.stringify(parsed.title)} buttons=${JSON.stringify(parsed.buttons || '-')}` : '-');
+          const safeSummary = sanitizeDiag(summarySrc).replace(/-->/g, '-- >');
+          const doc = `<!-- dogakey page-dialog snapshot at ${iso} | ${safeSummary} -->\n${html}\n`;
+          const filePath = path.join(dir, `${stem}.html`);
+          writeSecured(filePath, doc);
+          prune(day);
+          writeLine(`[guard] page-dialog-html saved=${path.basename(filePath)} bytes=${Buffer.byteLength(doc)}`);
+        } catch (e) {
+          writeLine(`[guard] page-dialog-html save-failed err=${e && e.message ? e.message : String(e)}`);
+        }
+        return true;
+      }
+    } catch (e) {
+      try { writeLine(`[guard] page-dialog-evidence err=${e && e.message ? e.message : String(e)}`); } catch (_) {}
+    }
+    return false;
+  }
+
+  return { onConsole };
+}
+
 function attachKeyHttpDiag(webRequest, noQuery, pageLog, writeLine, onEvent) {
   const MAX_KEY_HTTP = 300;
   const KEY_REQ_PATH_RE = /(?:license|webplayback|widevine|playback)/i;
@@ -376,7 +517,7 @@ function createWindow() {
   win.setMenuBarVisibility(false);
   win.webContents.on('did-finish-load', () => {
     if (!/^https:\/\/music\.apple\.com\//.test(win.webContents.getURL())) return; // the guard is for the player only
-    win.webContents.insertCSS(FIX_CSS).catch(() => {}); win.webContents.executeJavaScript(GUARD).catch((e) => console.warn('[dogakey] guard inject failed', e.message));
+    win.webContents.insertCSS(FIX_CSS).catch(() => {}); win.webContents.executeJavaScript((process.env.DOGAKEY_NO_AUTOCLOSE === '1' ? 'window.__dogakeyNoAutoclose = true;\n' : '') + GUARD).catch((e) => console.warn('[dogakey] guard inject failed', e.message));
     win.webContents.executeJavaScript(NAV).catch((e) => console.warn('[dogakey] back button inject failed', e.message)); });
   const wc = win.webContents;
   // Back and forward by keyboard (Alt+Left/Right, Cmd+[ and Cmd+] on macOS) and by the mouse side buttons.
@@ -418,11 +559,19 @@ function createWindow() {
   };
   const srvWaitMain = attachSrvWaitMain(wc);
   const flushKeyHttp = attachKeyHttpDiag(wc.session.webRequest, noQuery, pageLog, (line) => fileLog('[guard] ' + line), srvWaitMain.onWebEvent);
+  const dialogEvidence = createDialogEvidenceHandler(LOGDIR, () => wc.capturePage(), (line) => fileLog(line));
   wc.on('console-message', (_e, lvl, msg) => {
     if (typeof msg !== 'string') return;
     if (msg.startsWith('[dogakey]')) {
+      if (msg.startsWith('[dogakey] page-dialog-html ')) {
+        try { dialogEvidence.onConsole(msg); } catch (e) { /* dialog evidence is best-effort */ }
+        return;
+      }
       const safe = msg.startsWith('[dogakey] diag-') || msg.startsWith('[dogakey] auth-trace ') || msg.startsWith('[dogakey] srv-wait ') ? sanitizeDiag(msg) : msg;
       fileLog('[guard] ' + safe);
+      if (msg.startsWith('[dogakey] page-dialog shown')) {
+        try { dialogEvidence.onConsole(msg); } catch (e) { /* dialog evidence is best-effort */ }
+      }
       if (msg.startsWith('[dogakey] diag-dump') && flushMediaDiag) flushMediaDiag();
       if (onGuardLine) { try { onGuardLine(msg); } catch (e) { /* the media dump is best-effort */ } }
       if (msg.startsWith('[dogakey] diag-key reason=') && flushKeyHttp) flushKeyHttp();
