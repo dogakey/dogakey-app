@@ -30,19 +30,13 @@ const LOGDIR = process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA
   : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Logs', 'dogakey')
   : path.join(os.homedir(), '.local', 'state', 'dogakey');
 try { fs.mkdirSync(LOGDIR, { recursive: true }); } catch (e) {}
-// Keep 60 days of logs.
-try {
-  for (const f of fs.readdirSync(LOGDIR)) {
-    const p = path.join(LOGDIR, f);
-    if (/^(dogakey-\d{4}-\d{2}-\d{2}|media-\d{8}-[\d-]+)\.log$/.test(f) && Date.now() - fs.statSync(p).mtimeMs > 60 * 86400e3) fs.unlinkSync(p);
-  }
-} catch (e) {}
-function fileLog(line) {
-  const d = new Date(), z = (n) => String(n).padStart(2, '0');
-  const day = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
-  const ts = `${day} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
-  try { fs.appendFileSync(path.join(LOGDIR, `dogakey-${day}.log`), `${ts} ${line}\n`); } catch (e) {}
-}
+// Basic log by default; DOGAKEY_DEBUG=1 adds the per-song diagnostic lines. Daily files are capped in size and the
+// folder is pruned by age and total size (see logpolicy.js).
+const logpolicy = require('./logpolicy');
+const fileLog = logpolicy.createWriter(LOGDIR, { debug: !!process.env.DOGAKEY_DEBUG });
+const pruneLogs = () => { try { logpolicy.pruneDir(LOGDIR, { keep: logpolicy.dayFile() }); } catch (e) {} };
+pruneLogs();
+setInterval(pruneLogs, 6 * 3600e3).unref();
 for (const lv of ['info', 'warn', 'error']) {
   const orig = console[lv].bind(console);
   console[lv] = (...a) => { orig(...a); fileLog(`[main:${lv}] ` + a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')); };

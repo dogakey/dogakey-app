@@ -54,18 +54,18 @@ dogakey는 이런 경우를 아무도 컴퓨터를 만지지 않은 채로 처�
 
 - Node.js 22.12 이상과 npm
 - 애플 뮤직 구독
-- **리눅스 전용입니다.** 실사용 시험은 리눅스에서만 했습니다. 매일 듣는 시험은 Debian 13(X11)에서, .deb 설치·실행 시험은 Ubuntu 24.04에서 했습니다. Windows(`scripts\run.cmd`)나 macOS에서 실행은 될 수 있지만, Widevine VMP 서명이 없어 재생은 실패할 가능성이 큽니다. 이 두 운영체제에서는 애플 공식 Music 앱을 쓰세요.
+- 리눅스(x86_64), Windows(x64), macOS(Apple Silicon)에서 씁니다. 장시간 실사용 시험은 **리눅스에서만** 했습니다(Debian 13 X11, Ubuntu 24.04에서는 .deb 설치·실행). macOS·Windows판은 로그인과 재생은 되지만 **장시간 안정화 시험을 하지 않았고**, 잠자기 뒤 동작과 미디어 키도 확인하지 않았습니다.
 
-## 설치(리눅스)
+## 설치
 
-[Releases](https://github.com/dogakey/dogakey-app/releases) 페이지에서 받습니다.
+[Releases](https://github.com/dogakey/dogakey-app/releases) 페이지에서 받고, 적힌 SHA-256 값을 확인하세요. 처음 켜면 Widevine CDM을 Google에서 내려받느라 몇 초 걸립니다(파일에는 들어 있지 않습니다). 창에서 Apple Music에 로그인한 뒤 재생목록을 재생하면 됩니다.
 
-- **Debian·Ubuntu**: `dogakey_0.1.0-beta_amd64.deb`를 받아 `sudo apt install ./dogakey_0.1.0-beta_amd64.deb`. 설치하면 앱 메뉴에 아이콘과 함께 dogakey가 생깁니다.
-- **그 밖의 배포판**: `dogakey-0.1.0-beta.AppImage`를 받아 `chmod +x dogakey-0.1.0-beta.AppImage` 뒤 실행합니다. 메뉴에 넣으려면 AppImageLauncher 같은 도구를 씁니다.
+- **Debian·Ubuntu**: `dogakey_0.2.1-beta_amd64.deb`를 받아 `sudo apt install ./dogakey_0.2.1-beta_amd64.deb`.
+- **그 밖의 리눅스 배포판**: `dogakey-0.2.1-beta.AppImage`를 받아 `chmod +x dogakey-0.2.1-beta.AppImage` 뒤 실행합니다.
+- **Windows**: `dogakey-0.2.1-beta_win_x64_setup.exe`를 실행합니다. 코드 서명 인증서가 없어 SmartScreen 경고가 뜰 수 있습니다(추가 정보 → 실행).
+- **macOS(Apple Silicon)**: `dogakey_0.2.1-beta_mac_arm64.dmg`를 열어 dogakey를 응용 프로그램으로 옮깁니다. Apple 공증을 받지 않아 첫 실행이 막힐 수 있습니다. 시스템 설정 → 개인정보 보호 및 보안 → 「그래도 열기」로 허용하세요.
 
-릴리스 페이지의 SHA-256 값과 맞는지 확인해 주세요. 처음 실행할 때 Widevine CDM을 Google에서 내려받느라 몇 초 걸립니다(설치 파일에는 들어 있지 않습니다). 창에서 애플 뮤직에 로그인한 뒤 재생목록을 재생하면 됩니다.
-
-두 파일 모두 x86_64용입니다. Windows·macOS용 설치판은 없고, 만들 계획도 없습니다.
+macOS·Windows판에는 재생에 필요한 Widevine VMP 서명(castLabs EVS)이 들어 있습니다.
 
 ## 소스에서 실행
 
@@ -76,9 +76,14 @@ npm install          # GitHub에서 castLabs Electron(Widevine 포함)을 받습
 scripts/run.sh       # 리눅스
 ```
 
-Windows에서는 `scripts\run.cmd`를 실행합니다.
+Windows에서는 `scripts\run.cmd`를 실행합니다. 소스에서 바로 실행하면 VMP 서명이 들어가지 않아 Windows·macOS에서는 재생이 실패할 수 있습니다.
 
-리눅스 설치 파일을 직접 만들려면 `npm run dist:linux`(결과는 `dist/`).
+설치 파일을 직접 만들려면(결과는 `dist/`):
+
+- 리눅스: `npm run dist:linux`
+- macOS·Windows는 VMP 서명용 [castLabs EVS](https://github.com/castlabs/electron-releases/wiki/EVS) 무료 계정이 각자 필요합니다(`pip install castlabs-evs` 뒤 `python3 -m castlabs_evs.account signup`). 기본 파이썬이 아니면 `EVS_PYTHON`에 경로를 지정합니다.
+  - macOS: `npm run dist:mac`
+  - Windows: `npm run pack:win` 뒤 `powershell -ExecutionPolicy Bypass -File scripts\evs-sign-win.ps1`
 
 처음 켤 때 Widevine 모듈을 받느라 몇 초 걸립니다. 창에서 애플 뮤직에 로그인한 뒤 재생목록을 재생하세요.
 
@@ -94,7 +99,7 @@ DOGAKEY_LINUX_COMPAT=1 scripts/run.sh
 
 ## 로그
 
-앱은 날짜별로 로그 파일을 하나씩 쓰고, 60일 지난 파일은 지웁니다.
+앱은 날짜별로 로그 파일을 하나씩 쓰며 한 파일은 2MB까지만 쌓습니다. 14일 지난 파일은 지우고, 로그 폴더가 50MB를 넘으면 오래된 파일부터 지웁니다. 기본은 기본 로그만 남깁니다: 시작, 오류·경고, 가드 조치, 오류 창, 라이선스 재시도, 로그인 타임라인, 재생이 멈출 때의 미디어 상태. 곡마다 찍는 진단 줄(`diag-boundary`, `diag-sb`, `diag-key`, `diag-samples`, `diag-summary`, `keydelay ran/close`)은 `DOGAKEY_DEBUG=1`로 앱을 시작했을 때만 남깁니다.
 
 | OS | 폴더 |
 |---|---|

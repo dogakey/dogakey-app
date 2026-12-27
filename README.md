@@ -54,18 +54,18 @@ Other details:
 
 - Node.js 22.12 or newer and npm
 - An Apple Music subscription
-- **Linux only.** Real-use testing has been done on Linux only: Debian 13 (X11) for daily listening, and Ubuntu 24.04 for installing and starting the .deb. It may start on Windows (`scripts\run.cmd`) or macOS, but playback is likely to fail there without a Widevine VMP signature; use Apple's own Music app on those systems.
+- Linux (x86_64), Windows (x64) or macOS (Apple Silicon). Long-running daily use has been tested on **Linux only** (Debian 13, X11; the .deb was also installed and started on Ubuntu 24.04). The macOS and Windows builds sign in and play, but have **not had a long-running stability test**; behaviour after sleep and with media keys is untested there.
 
-## Install (Linux)
+## Install
 
-Download from the [Releases](https://github.com/dogakey/dogakey-app/releases) page:
+Download from the [Releases](https://github.com/dogakey/dogakey-app/releases) page and check the SHA-256 sums listed there. On first start the Widevine CDM is downloaded from Google, which takes a few seconds; it is not included in these files. Sign in to Apple Music in the window, then start a playlist.
 
-- **Debian / Ubuntu**: `dogakey_0.1.0-beta_amd64.deb`, then `sudo apt install ./dogakey_0.1.0-beta_amd64.deb`. dogakey then appears in your application menu with its icon.
-- **Other distributions**: `dogakey-0.1.0-beta.AppImage`, then `chmod +x dogakey-0.1.0-beta.AppImage` and run it. To get a menu entry, use a tool such as AppImageLauncher.
+- **Debian / Ubuntu**: `dogakey_0.2.1-beta_amd64.deb`, then `sudo apt install ./dogakey_0.2.1-beta_amd64.deb`.
+- **Other Linux distributions**: `dogakey-0.2.1-beta.AppImage`, then `chmod +x dogakey-0.2.1-beta.AppImage` and run it.
+- **Windows**: run `dogakey-0.2.1-beta_win_x64_setup.exe`. The installer has no code-signing certificate, so SmartScreen may warn you (More info, then Run anyway).
+- **macOS (Apple Silicon)**: open `dogakey_0.2.1-beta_mac_arm64.dmg` and drag dogakey to Applications. The app is not notarized by Apple, so the first start may be blocked: allow it under System Settings, Privacy & Security, "Open Anyway".
 
-Check the SHA-256 sums listed on the release page. On first start the Widevine CDM is downloaded from Google, which takes a few seconds; it is not included in these files. Sign in to Apple Music in the window, then start a playlist.
-
-Both packages are x86_64 only. There are no Windows or macOS packages, and none are planned.
+The macOS and Windows builds carry a Widevine VMP signature (castLabs EVS), which playback on those systems needs.
 
 ## Run from source
 
@@ -76,9 +76,14 @@ npm install          # downloads castLabs Electron (with Widevine) from GitHub
 scripts/run.sh       # Linux
 ```
 
-On Windows, run `scripts\run.cmd`.
+On Windows, run `scripts\run.cmd`. Running from source adds no VMP signature, so playback may fail on Windows and macOS.
 
-To build the Linux packages yourself: `npm run dist:linux` (output in `dist/`).
+To build the packages yourself (output in `dist/`):
+
+- Linux: `npm run dist:linux`
+- macOS and Windows need your own free [castLabs EVS](https://github.com/castlabs/electron-releases/wiki/EVS) account for the VMP signature (`pip install castlabs-evs`, then `python3 -m castlabs_evs.account signup`). Set `EVS_PYTHON` to that Python if it is not the default one.
+  - macOS: `npm run dist:mac`
+  - Windows: `npm run pack:win`, then `powershell -ExecutionPolicy Bypass -File scripts\evs-sign-win.ps1`
 
 On first start the Widevine CDM is downloaded, which takes a few seconds. Sign in to Apple Music in the window, then start a playlist.
 
@@ -94,7 +99,7 @@ This adds `--no-sandbox --no-zygote --in-process-gpu`. It turns Chromium's sandb
 
 ## Logs
 
-The app writes one log file per day and deletes files older than 60 days:
+The app writes one log file per day, capped at 2 MB. Files older than 14 days are deleted, and the oldest files go first when the log folder passes 50 MB. By default only the basic log is written: start-up, errors and warnings, guard actions, error dialogs, licence retries, sign-in timeline and media state when playback freezes. The per-song diagnostic lines (`diag-boundary`, `diag-sb`, `diag-key`, `diag-samples`, `diag-summary` and `keydelay ran/close`) are written only when the app is started with `DOGAKEY_DEBUG=1`.
 
 | OS | Folder |
 |---|---|
